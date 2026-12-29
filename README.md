@@ -1,59 +1,41 @@
 # LocalPDF
 
-This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 21.2.3.
+A minimal, fast, and **100% client-side** PDF and image utility suite built with Angular and Tailwind CSS. Every operation runs directly inside your browser—your files never leave your device.
 
-## Development server
+**Live Demo:** [https://hardik-khandala.github.io/localPDF/](https://hardik-khandala.github.io/localPDF/)
 
-To start a local development server, run:
+## Features
+
+- **Merge PDF** — Combine multiple PDFs into one with custom file ordering.
+- **Split PDF** — Extract specific page ranges or split every page into individual PDFs (ZIP download).
+- **Compress PDF** — Reduce PDF file size locally with Light, Medium, and Strong presets.
+- **Image to PDF** — Convert JPG, PNG, and WebP images into a single PDF with size, orientation, and margin options.
+- **PDF to Image** — Export PDF pages as JPG or PNG individually or as a ZIP archive.
+- **Compress Image** — Resize and compress JPG, PNG, and WebP images using HTML5 Canvas with live size comparison.
+
+## Privacy First
+
+- No backend server
+- No API calls or file uploads
+- Works offline once loaded (including a local PDF.js worker)
+
+## Tech Stack
+
+- **Framework:** Angular (Standalone Components, Signals, Lazy-Loaded Routes)
+- **Styling:** Tailwind CSS
+- **PDF & File Processing:** `pdf-lib`, `pdfjs-dist`, `jszip`, HTML5 Canvas API
+- **Icons:** `@lucide/angular`
+- **Deployment:** GitHub Pages via GitHub Actions
+
+## Local Development
 
 ```bash
+# Clone the repository
+git clone [https://github.com/hardik-khandala/localPDF.git](https://github.com/hardik-khandala/localPDF.git)
+cd localPDF
+
+# Install dependencies
+npm install
+
+# Run the dev server
 ng serve
-```
-
-Once the server is running, open your browser and navigate to `http://localhost:4200/`. The application will automatically reload whenever you modify any of the source files.
-
-## Code scaffolding
-
-Angular CLI includes powerful code scaffolding tools. To generate a new component, run:
-
-```bash
-ng generate component component-name
-```
-
-For a complete list of available schematics (such as `components`, `directives`, or `pipes`), run:
-
-```bash
-ng generate --help
-```
-
-## Building
-
-To build the project run:
-
-```bash
-ng build
-```
-
-This will compile your project and store the build artifacts in the `dist/` directory. By default, the production build optimizes your application for performance and speed.
-
-## Running unit tests
-
-To execute unit tests with the [Vitest](https://vitest.dev/) test runner, use the following command:
-
-```bash
-ng test
-```
-
-## Running end-to-end tests
-
-For end-to-end (e2e) testing, run:
-
-```bash
-ng e2e
-```
-
-Angular CLI does not come with an end-to-end testing framework by default. You can choose one that suits your needs.
-
-## Additional Resources
-
-For more information on using the Angular CLI, including detailed command references, visit the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.
