@@ -11,6 +11,7 @@ import {
   LucideMinimize2,
   LucidePenTool,
   LucideRefreshCw,
+  LucideScanLine,
   LucideScissors,
   LucideShieldCheck,
   LucideSlidersHorizontal,
@@ -37,6 +38,7 @@ interface ToolGroup {
     LucidePenTool,
     LucideLock,
     LucideStamp,
+    LucideScanLine,
     LucideImage,
     LucideFileImage,
     LucideSlidersHorizontal,
@@ -105,6 +107,9 @@ interface ToolGroup {
                           }
                           @case ('watermark-pdf') {
                             <svg lucideStamp [size]="21"></svg>
+                          }
+                          @case ('camera-to-pdf') {
+                            <svg lucideScanLine [size]="21"></svg>
                           }
                           @case ('image-to-pdf') {
                             <svg lucideImage [size]="21"></svg>

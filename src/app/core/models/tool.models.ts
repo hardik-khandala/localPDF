@@ -10,7 +10,8 @@ export type ToolId =
   | 'image-to-pdf'
   | 'compress-image'
   | 'resize-image-kb'
-  | 'convert-image';
+  | 'convert-image'
+  | 'camera-to-pdf';
 
 export interface ToolDefinition {
   id: ToolId;
@@ -77,6 +78,14 @@ export const TOOLS_METADATA: readonly ToolDefinition[] = [
     shortDescription: 'Add custom text watermarks and formatted page numbers to PDFs.',
     category: 'PDF',
     badge: 'Stamp & Number',
+  },
+  {
+    id: 'camera-to-pdf',
+    route: '/camera-to-pdf',
+    title: 'Camera to PDF',
+    shortDescription: 'Scan documents using your device camera and convert to PDF',
+    category: 'PDF',
+    badge: 'Doc Scanner',
   },
   {
     id: 'pdf-to-image',

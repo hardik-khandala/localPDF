@@ -27,7 +27,7 @@ describe('App', () => {
     expect(compiled.textContent).toContain('All Tools');
   });
 
-  it('should render privacy badge and all 12 tools on HomeComponent', async () => {
+  it('should render privacy badge and all 13 tools on HomeComponent', async () => {
     const fixture = TestBed.createComponent(HomeComponent);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -36,6 +36,7 @@ describe('App', () => {
     expect(compiled.textContent).toContain(
       '100% Local & Private — Your files never leave your device.',
     );
-    expect(compiled.querySelectorAll('a').length).toBe(12);
+    expect(compiled.textContent).toContain('Camera to PDF');
+    expect(compiled.querySelectorAll('a').length).toBe(13);
   });
 });

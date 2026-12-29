@@ -52,6 +52,14 @@ export const routes: Routes = [
     title: 'Watermark & Page Numbers — LocalPDF',
   },
   {
+    path: 'camera-to-pdf',
+    loadComponent: () =>
+      import('./pages/camera-to-pdf/camera-to-pdf.component').then(
+        (m) => m.CameraToPdfComponent,
+      ),
+    title: 'Camera to PDF — LocalPDF',
+  },
+  {
     path: 'image-to-pdf',
     loadComponent: () =>
       import('./pages/image-to-pdf/image-to-pdf.component').then((m) => m.ImageToPdfComponent),

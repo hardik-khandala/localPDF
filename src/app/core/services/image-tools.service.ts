@@ -39,6 +39,14 @@ export interface TargetKbResizeResult extends CompressedImageResult {
   hitTarget: boolean;
 }
 
+export type ScanEnhanceFilter = 'color' | 'grayscale' | 'bw';
+
+export interface ScanEnhanceOptions {
+  rotationDeg: number;
+  filter: ScanEnhanceFilter;
+  cropInsetRatio?: number; // 0 to 0.15
+}
+
 export interface ConvertedImageItem extends CompressedImageResult {
   sourceName: string;
 }
@@ -313,6 +321,83 @@ export class ImageToolsService {
     return zip.generateAsync({ type: 'blob' });
   }
 
+  async processScannedImage(
+    source: Blob,
+    options: ScanEnhanceOptions,
+  ): Promise<{ blob: Blob; width: number; height: number }> {
+    const loaded = await this.decodeImage(source);
+    try {
+      const inset = Math.min(0.2, Math.max(0, options.cropInsetRatio ?? 0));
+      const sx = Math.round(loaded.width * inset);
+      const sy = Math.round(loaded.height * inset);
+      const sw = Math.max(1, Math.round(loaded.width * (1 - inset * 2)));
+      const sh = Math.max(1, Math.round(loaded.height * (1 - inset * 2)));
+
+      const normalizedRot = ((options.rotationDeg % 360) + 360) % 360;
+      const swapAxes = normalizedRot === 90 || normalizedRot === 270;
+      const outW = swapAxes ? sh : sw;
+      const outH = swapAxes ? sw : sh;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Could not initialize 2D canvas context.');
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, outW, outH);
+
+      ctx.save();
+      ctx.translate(outW / 2, outH / 2);
+      ctx.rotate((normalizedRot * Math.PI) / 180);
+      ctx.drawImage(loaded.source, sx, sy, sw, sh, -sw / 2, -sh / 2, sw, sh);
+      ctx.restore();
+
+      if (options.filter !== 'color') {
+        const imageData = ctx.getImageData(0, 0, outW, outH);
+        const data = imageData.data;
+
+        if (options.filter === 'grayscale') {
+          for (let i = 0; i < data.length; i += 4) {
+            const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+            const boosted = Math.min(255, Math.max(0, (lum - 128) * 1.24 + 134));
+            data[i] = boosted;
+            data[i + 1] = boosted;
+            data[i + 2] = boosted;
+          }
+        } else if (options.filter === 'bw') {
+          let lumSum = 0;
+          const pixelCount = data.length / 4;
+          for (let i = 0; i < data.length; i += 4) {
+            lumSum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          }
+          const meanLum = lumSum / Math.max(1, pixelCount);
+          const threshold = Math.min(210, Math.max(95, meanLum * 0.86));
+
+          for (let i = 0; i < data.length; i += 4) {
+            const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+            const shifted = ((lum - threshold) / 28) * 128 + 128;
+            const bw = Math.min(255, Math.max(0, shifted));
+            data[i] = bw;
+            data[i + 1] = bw;
+            data[i + 2] = bw;
+          }
+        }
+
+        ctx.putImageData(imageData, 0, 0);
+      }
+
+      const blob = await this.canvasToBlob(canvas, 'image/jpeg', 0.9);
+      canvas.width = 0;
+      canvas.height = 0;
+      return { blob, width: outW, height: outH };
+    } finally {
+      loaded.cleanup();
+    }
+  }
+
   private resolveOutputMime(file: File, outputFormat: ImageOutputFormat): string {
     if (outputFormat === 'jpeg') return 'image/jpeg';
     if (outputFormat === 'webp') return 'image/webp';
@@ -331,7 +416,7 @@ export class ImageToolsService {
   }
 
   private async decodeImage(
-    file: File,
+    file: Blob,
   ): Promise<{ source: CanvasImageSource; width: number; height: number; cleanup: () => void }> {
     if (typeof createImageBitmap === 'function') {
       try {
@@ -353,7 +438,7 @@ export class ImageToolsService {
         const element = new Image();
         element.onload = () => resolve(element);
         element.onerror = () =>
-          reject(new Error(`Unable to decode "${file.name}" as a valid image.`));
+          reject(new Error('Unable to decode the selected file as a valid image.'));
         element.src = url;
       });
       return {

@@ -10,8 +10,8 @@ import { ImageToolsService } from './image-tools.service';
 import { PdfWorkerService } from './pdf-worker.service';
 
 export type CompressionPreset = 'light' | 'medium' | 'strong';
-export type PdfPageSizeOption = 'a4' | 'fit';
-export type PdfOrientationOption = 'portrait' | 'landscape';
+export type PdfPageSizeOption = 'a4' | 'letter' | 'fit';
+export type PdfOrientationOption = 'auto' | 'portrait' | 'landscape';
 export type PdfMarginOption = 'none' | 'small' | 'normal';
 export type PdfImageFormatOption = 'png' | 'jpeg';
 
@@ -19,6 +19,7 @@ export interface ImageToPdfOptions {
   pageSize: PdfPageSizeOption;
   orientation: PdfOrientationOption;
   margin: PdfMarginOption;
+  filename?: string;
 }
 
 export interface RenderedPdfPageImage {
@@ -321,15 +322,22 @@ export class PdfToolsService {
       let pageWidth: number;
       let pageHeight: number;
 
-      if (options.pageSize === 'a4') {
-        const a4Short = 595.28;
-        const a4Long = 841.89;
-        if (options.orientation === 'portrait') {
-          pageWidth = a4Short;
-          pageHeight = a4Long;
+      if (options.pageSize === 'a4' || options.pageSize === 'letter') {
+        const shortSide = options.pageSize === 'letter' ? 612 : 595.28;
+        const longSide = options.pageSize === 'letter' ? 792 : 841.89;
+        const resolvedOrientation =
+          options.orientation === 'auto'
+            ? imgWidth > imgHeight
+              ? 'landscape'
+              : 'portrait'
+            : options.orientation;
+
+        if (resolvedOrientation === 'portrait') {
+          pageWidth = shortSide;
+          pageHeight = longSide;
         } else {
-          pageWidth = a4Long;
-          pageHeight = a4Short;
+          pageWidth = longSide;
+          pageHeight = shortSide;
         }
       } else {
         pageWidth = imgWidth + margin * 2;
@@ -358,9 +366,16 @@ export class PdfToolsService {
     const pdfBytes = await pdfDoc.save();
     const blob = new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' });
 
+    const requestedName = options.filename?.trim();
+    const safeFilename = requestedName
+      ? requestedName.toLowerCase().endsWith('.pdf')
+        ? requestedName
+        : `${requestedName}.pdf`
+      : 'images-converted.pdf';
+
     return {
       blob,
-      filename: 'images-converted.pdf',
+      filename: safeFilename,
       originalSize: totalOriginalSize,
       outputSize: blob.size,
       pageCount: pdfDoc.getPageCount(),

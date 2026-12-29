@@ -147,6 +147,19 @@ describe('PdfToolsService', () => {
     expect(result.pageCount).toBe(2);
   });
 
+  it('builds a PDF from scanned images with Letter size, Auto orientation, and custom name', async () => {
+    const imgFile = new File([TINY_PNG_BYTES], 'scan-1.png', { type: 'image/png' });
+    const result = await service.imagesToPdf([imgFile], {
+      pageSize: 'letter',
+      orientation: 'auto',
+      margin: 'small',
+      filename: 'Scanned_Document_20261229',
+    });
+
+    expect(result.filename).toBe('Scanned_Document_20261229.pdf');
+    expect(result.pageCount).toBe(1);
+  });
+
   it('rejects empty or invalid PDF files with friendly error messages', async () => {
     const emptyFile = new File([], 'empty.pdf', { type: 'application/pdf' });
     await expect(service.inspectPdf(emptyFile)).rejects.toThrow(/empty/i);
