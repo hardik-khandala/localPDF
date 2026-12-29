@@ -26,6 +26,23 @@ export interface CompressedImageResult {
   mimeType: string;
 }
 
+export interface TargetKbResizeOptions {
+  targetKb: number;
+  maxWidth: number | null;
+  maxHeight: number | null;
+  format: 'jpeg' | 'webp';
+}
+
+export interface TargetKbResizeResult extends CompressedImageResult {
+  targetKb: number;
+  finalQuality: number;
+  hitTarget: boolean;
+}
+
+export interface ConvertedImageItem extends CompressedImageResult {
+  sourceName: string;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ImageToolsService {
   async readImageDimensions(file: File): Promise<ImageDimensions> {
@@ -118,6 +135,182 @@ export class ImageToolsService {
     } finally {
       loaded.cleanup();
     }
+  }
+
+  async resizeImageToTargetKb(
+    file: File,
+    options: TargetKbResizeOptions,
+  ): Promise<TargetKbResizeResult> {
+    if (file.size === 0) {
+      throw new Error(`"${file.name}" is empty (0 bytes).`);
+    }
+    if (!Number.isFinite(options.targetKb) || options.targetKb < 5) {
+      throw new Error('Target size must be at least 5 KB.');
+    }
+
+    const targetBytes = Math.round(options.targetKb * 1024);
+    const targetMime = options.format === 'webp' ? 'image/webp' : 'image/jpeg';
+    const loaded = await this.decodeImage(file);
+
+    try {
+      const originalWidth = loaded.width;
+      const originalHeight = loaded.height;
+
+      let scale = 1;
+      if (options.maxWidth && options.maxWidth > 0 && originalWidth > options.maxWidth) {
+        scale = Math.min(scale, options.maxWidth / originalWidth);
+      }
+      if (options.maxHeight && options.maxHeight > 0 && originalHeight > options.maxHeight) {
+        scale = Math.min(scale, options.maxHeight / originalHeight);
+      }
+
+      let width = Math.max(1, Math.round(originalWidth * scale));
+      let height = Math.max(1, Math.round(originalHeight * scale));
+
+      let bestBlob: Blob | null = null;
+      let bestQuality = 0.85;
+      let bestWidth = width;
+      let bestHeight = height;
+
+      for (let dimAttempt = 0; dimAttempt < 7; dimAttempt++) {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          throw new Error('Could not initialize 2D canvas context.');
+        }
+
+        if (targetMime === 'image/jpeg') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(loaded.source, 0, 0, width, height);
+
+        // Check max quality first; if already <= targetBytes, no need to degrade quality.
+        const maxBlob = await this.canvasToBlob(canvas, targetMime, 0.94);
+        if (maxBlob.size <= targetBytes) {
+          bestBlob = maxBlob;
+          bestQuality = 0.94;
+          bestWidth = width;
+          bestHeight = height;
+          canvas.width = 0;
+          canvas.height = 0;
+          break;
+        }
+
+        let low = 0.1;
+        let high = 0.94;
+        let candidateUnderTarget: { blob: Blob; quality: number } | null = null;
+        let smallestBlob = maxBlob;
+        let smallestQuality = 0.94;
+
+        for (let iter = 0; iter < 8; iter++) {
+          const mid = (low + high) / 2;
+          const probe = await this.canvasToBlob(canvas, targetMime, mid);
+          if (probe.size < smallestBlob.size) {
+            smallestBlob = probe;
+            smallestQuality = mid;
+          }
+          if (probe.size <= targetBytes) {
+            candidateUnderTarget = { blob: probe, quality: mid };
+            low = mid;
+          } else {
+            high = mid;
+          }
+        }
+
+        canvas.width = 0;
+        canvas.height = 0;
+
+        if (candidateUnderTarget) {
+          bestBlob = candidateUnderTarget.blob;
+          bestQuality = candidateUnderTarget.quality;
+          bestWidth = width;
+          bestHeight = height;
+          break;
+        }
+
+        bestBlob = smallestBlob;
+        bestQuality = smallestQuality;
+        bestWidth = width;
+        bestHeight = height;
+
+        // If dimensions are still large and target wasn't reached at min quality, downscale 80%.
+        if (width <= 64 || height <= 64) {
+          break;
+        }
+        width = Math.max(48, Math.round(width * 0.8));
+        height = Math.max(48, Math.round(height * 0.8));
+      }
+
+      if (!bestBlob) {
+        throw new Error('Failed to generate resized image.');
+      }
+
+      const ext = this.mimeToExtension(targetMime);
+      return {
+        blob: bestBlob,
+        filename: `${stripExtension(file.name)}-${Math.round(options.targetKb)}kb.${ext}`,
+        originalSize: file.size,
+        outputSize: bestBlob.size,
+        originalWidth,
+        originalHeight,
+        width: bestWidth,
+        height: bestHeight,
+        mimeType: targetMime,
+        targetKb: options.targetKb,
+        finalQuality: Math.round(bestQuality * 100),
+        hitTarget: bestBlob.size <= targetBytes,
+      };
+    } finally {
+      loaded.cleanup();
+    }
+  }
+
+  async convertImageFormat(
+    file: File,
+    format: 'jpeg' | 'png' | 'webp',
+    quality: number,
+  ): Promise<ConvertedImageItem> {
+    const compressed = await this.compressImage(file, {
+      quality,
+      maxWidth: null,
+      outputFormat: format,
+    });
+    const ext = this.mimeToExtension(compressed.mimeType);
+    return {
+      ...compressed,
+      sourceName: file.name,
+      filename: `${stripExtension(file.name)}.${ext}`,
+    };
+  }
+
+  async createConvertedZip(items: readonly ConvertedImageItem[]): Promise<Blob> {
+    const JSZipModule = await import('jszip');
+    const JSZip = JSZipModule.default;
+    const zip = new JSZip();
+
+    const usedNames = new Set<string>();
+    for (const item of items) {
+      let name = item.filename;
+      if (usedNames.has(name)) {
+        const dotIdx = name.lastIndexOf('.');
+        const base = dotIdx > 0 ? name.slice(0, dotIdx) : name;
+        const ext = dotIdx > 0 ? name.slice(dotIdx) : '';
+        let suffix = 2;
+        while (usedNames.has(`${base}-${suffix}${ext}`)) {
+          suffix++;
+        }
+        name = `${base}-${suffix}${ext}`;
+      }
+      usedNames.add(name);
+      zip.file(name, item.blob);
+    }
+
+    return zip.generateAsync({ type: 'blob' });
   }
 
   private resolveOutputMime(file: File, outputFormat: ImageOutputFormat): string {

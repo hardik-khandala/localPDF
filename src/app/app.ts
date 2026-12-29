@@ -3,7 +3,6 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Meta } from '@angular/platform-browser';
 import { NavigationEnd, Router, RouterLink, RouterOutlet } from '@angular/router';
 import { filter } from 'rxjs';
-import { LucideShieldCheck } from '@lucide/angular';
 import { TOOLS_METADATA } from './core/models/tool.models';
 
 const DEFAULT_DESCRIPTION =
@@ -12,7 +11,7 @@ const DEFAULT_DESCRIPTION =
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [RouterOutlet, RouterLink, LucideShieldCheck],
+  imports: [RouterOutlet, RouterLink],
   templateUrl: './app.html',
   styleUrl: './app.css',
 })

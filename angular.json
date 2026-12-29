@@ -20,7 +20,8 @@
             "tsConfig": "tsconfig.app.json",
             "allowedCommonJsDependencies": [
               "jszip",
-              "pako"
+              "pako",
+              "node-html-better-parser"
             ],
             "assets": [
               {

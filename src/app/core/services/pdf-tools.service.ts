@@ -30,6 +30,54 @@ export interface RenderedPdfPageImage {
   size: number;
 }
 
+export interface PdfThumbnailItem {
+  pageNumber: number;
+  blob: Blob;
+  width: number;
+  height: number;
+}
+
+export interface OrganizePageInstruction {
+  sourcePageIndex: number; // 0-based
+  rotationDelta: number; // multiples of 90
+}
+
+export interface PdfPagePreview {
+  blob: Blob;
+  width: number;
+  height: number;
+  pageCount: number;
+}
+
+export interface SignaturePlacement {
+  pageIndex: number; // 0-based
+  signatureImageFileOrBytes: ArrayBuffer;
+  signatureMime: 'image/png' | 'image/jpeg';
+  xRatio: number;
+  yRatio: number;
+  widthRatio: number;
+  heightRatio: number;
+}
+
+export type PageNumberPosition = 'bottom-center' | 'bottom-right' | 'top-right';
+export type PageNumberFormat = 'number' | 'page-n' | 'n-of-total';
+
+export interface WatermarkAndNumbersOptions {
+  watermark?: {
+    text: string;
+    opacity: number; // 0.05 - 1
+    fontSize: number;
+    angle: number; // degrees, e.g. 0 or -45
+    colorHex: string;
+  };
+  pageNumbers?: {
+    position: PageNumberPosition;
+    format: PageNumberFormat;
+    fontSize: number;
+    colorHex: string;
+  };
+}
+
 const COMPRESSION_PRESET_CONFIG: Record<
   CompressionPreset,
   { scale: number; quality: number; label: string }
@@ -397,6 +445,414 @@ export class PdfToolsService {
       outputSize: zipBlob.size,
       pageCount: images.length,
     };
+  }
+
+  async renderPdfThumbnails(
+    file: File,
+    scale = 0.45,
+    onProgress?: (percent: number) => void,
+  ): Promise<PdfThumbnailItem[]> {
+    if (file.size === 0) {
+      throw new Error(`"${file.name}" is empty (0 bytes).`);
+    }
+
+    const buffer = await readFileAsArrayBuffer(file);
+    const opened = await this.pdfWorker.openDocument(new Uint8Array(buffer));
+    const pdfDoc = opened.doc;
+    const items: PdfThumbnailItem[] = [];
+
+    try {
+      const numPages = pdfDoc.numPages;
+      for (let pageNum = 1; pageNum <= numPages; pageNum++) {
+        const page = await pdfDoc.getPage(pageNum);
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
+
+        await page.render({ canvas, viewport, background: '#ffffff' }).promise;
+        const blob = await this.canvasToBlob(canvas, 'image/jpeg', 0.8);
+
+        items.push({
+          pageNumber: pageNum,
+          blob,
+          width: canvas.width,
+          height: canvas.height,
+        });
+
+        canvas.width = 0;
+        canvas.height = 0;
+        page.cleanup();
+        onProgress?.(Math.round((pageNum / numPages) * 100));
+      }
+      return items;
+    } finally {
+      await opened.destroy();
+    }
+  }
+
+  async organizePdf(
+    file: File,
+    instructions: readonly OrganizePageInstruction[],
+  ): Promise<ProcessedFileResult> {
+    if (instructions.length === 0) {
+      throw new Error('Keep at least one page in the PDF before saving.');
+    }
+
+    const { PDFDocument, degrees } = await import('pdf-lib');
+    const buffer = await readFileAsArrayBuffer(file);
+
+    let sourcePdf;
+    try {
+      sourcePdf = await PDFDocument.load(buffer);
+    } catch (error) {
+      throw this.pdfWorker.toFriendlyPdfError(error);
+    }
+
+    const totalPages = sourcePdf.getPageCount();
+    const outPdf = await PDFDocument.create();
+    const indices = instructions.map((item) => {
+      if (item.sourcePageIndex < 0 || item.sourcePageIndex >= totalPages) {
+        throw new Error(`Invalid page index ${item.sourcePageIndex + 1}.`);
+      }
+      return item.sourcePageIndex;
+    });
+
+    const copiedPages = await outPdf.copyPages(sourcePdf, indices);
+    for (let i = 0; i < copiedPages.length; i++) {
+      const page = copiedPages[i];
+      const delta = instructions[i].rotationDelta;
+      if (delta !== 0) {
+        const currentAngle = page.getRotation().angle;
+        const nextAngle = (((currentAngle + delta) % 360) + 360) % 360;
+        page.setRotation(degrees(nextAngle));
+      }
+      outPdf.addPage(page);
+    }
+
+    const bytes = await outPdf.save();
+    const blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
+    return {
+      blob,
+      filename: `${stripExtension(file.name)}-organized.pdf`,
+      originalSize: file.size,
+      outputSize: blob.size,
+      pageCount: outPdf.getPageCount(),
+    };
+  }
+
+  async renderPdfPagePreview(
+    file: File,
+    pageNumber: number,
+    scale = 1.5,
+  ): Promise<PdfPagePreview> {
+    if (file.size === 0) {
+      throw new Error(`"${file.name}" is empty (0 bytes).`);
+    }
+
+    const buffer = await readFileAsArrayBuffer(file);
+    const opened = await this.pdfWorker.openDocument(new Uint8Array(buffer));
+    const pdfDoc = opened.doc;
+
+    try {
+      const total = pdfDoc.numPages;
+      if (pageNumber < 1 || pageNumber > total) {
+        throw new Error(`Page ${pageNumber} is out of bounds (1–${total}).`);
+      }
+      const page = await pdfDoc.getPage(pageNumber);
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+
+      await page.render({ canvas, viewport, background: '#ffffff' }).promise;
+      const blob = await this.canvasToBlob(canvas, 'image/png', 1);
+
+      const width = canvas.width;
+      const height = canvas.height;
+      canvas.width = 0;
+      canvas.height = 0;
+      page.cleanup();
+
+      return { blob, width, height, pageCount: total };
+    } finally {
+      await opened.destroy();
+    }
+  }
+
+  async signPdf(file: File, placement: SignaturePlacement): Promise<ProcessedFileResult> {
+    const { PDFDocument, degrees } = await import('pdf-lib');
+    const buffer = await readFileAsArrayBuffer(file);
+
+    let pdfDoc;
+    try {
+      pdfDoc = await PDFDocument.load(buffer);
+    } catch (error) {
+      throw this.pdfWorker.toFriendlyPdfError(error);
+    }
+
+    const pages = pdfDoc.getPages();
+    if (placement.pageIndex < 0 || placement.pageIndex >= pages.length) {
+      throw new Error('Selected page is out of bounds.');
+    }
+
+    const embedded =
+      placement.signatureMime === 'image/jpeg'
+        ? await pdfDoc.embedJpg(placement.signatureImageFileOrBytes)
+        : await pdfDoc.embedPng(placement.signatureImageFileOrBytes);
+
+    const page = pages[placement.pageIndex];
+    const { width: rawW, height: rawH } = page.getSize();
+    const rot = (((page.getRotation().angle % 360) + 360) % 360) as 0 | 90 | 180 | 270;
+
+    if (rot === 90) {
+      const w = placement.heightRatio * rawW;
+      const h = placement.widthRatio * rawH;
+      const x = placement.yRatio * rawW;
+      const y = placement.xRatio * rawH;
+      page.drawImage(embedded, { x: x + w, y, width: h, height: w, rotate: degrees(90) });
+    } else if (rot === 180) {
+      const w = placement.widthRatio * rawW;
+      const h = placement.heightRatio * rawH;
+      const x = rawW - placement.xRatio * rawW;
+      const y = (placement.yRatio + placement.heightRatio) * rawH;
+      page.drawImage(embedded, { x, y, width: w, height: h, rotate: degrees(180) });
+    } else if (rot === 270) {
+      const w = placement.heightRatio * rawW;
+      const h = placement.widthRatio * rawH;
+      const x = rawW - (placement.yRatio + placement.heightRatio) * rawW;
+      const y = rawH - placement.xRatio * rawH;
+      page.drawImage(embedded, { x, y, width: h, height: w, rotate: degrees(270) });
+    } else {
+      const drawW = placement.widthRatio * rawW;
+      const drawH = placement.heightRatio * rawH;
+      const x = placement.xRatio * rawW;
+      const y = rawH - (placement.yRatio + placement.heightRatio) * rawH;
+      page.drawImage(embedded, { x, y, width: drawW, height: drawH });
+    }
+
+    const bytes = await pdfDoc.save();
+    const blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
+    return {
+      blob,
+      filename: `${stripExtension(file.name)}-signed.pdf`,
+      originalSize: file.size,
+      outputSize: blob.size,
+      pageCount: pages.length,
+    };
+  }
+
+  async protectPdf(
+    file: File,
+    userPassword: string,
+    ownerPassword?: string,
+  ): Promise<ProcessedFileResult> {
+    if (!userPassword.trim()) {
+      throw new Error('Enter a password to protect this PDF.');
+    }
+    if (file.size === 0) {
+      throw new Error(`"${file.name}" is empty (0 bytes).`);
+    }
+
+    const { PDFDocument } = await import('@cantoo/pdf-lib');
+    const buffer = await readFileAsArrayBuffer(file);
+
+    let pdfDoc;
+    try {
+      pdfDoc = await PDFDocument.load(buffer);
+    } catch (error) {
+      throw this.pdfWorker.toFriendlyPdfError(error);
+    }
+
+    pdfDoc.encrypt({
+      userPassword,
+      ownerPassword: ownerPassword?.trim() || userPassword,
+      permissions: {
+        printing: 'highResolution',
+        modifying: false,
+        copying: false,
+        annotating: false,
+        fillingForms: false,
+        contentAccessibility: true,
+        documentAssembly: false,
+      },
+    });
+
+    const bytes = await pdfDoc.save();
+    const blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
+    return {
+      blob,
+      filename: `${stripExtension(file.name)}-protected.pdf`,
+      originalSize: file.size,
+      outputSize: blob.size,
+      pageCount: pdfDoc.getPageCount(),
+    };
+  }
+
+  async unlockPdf(file: File, password: string): Promise<ProcessedFileResult> {
+    if (file.size === 0) {
+      throw new Error(`"${file.name}" is empty (0 bytes).`);
+    }
+
+    const { PDFDocument } = await import('@cantoo/pdf-lib');
+    const buffer = await readFileAsArrayBuffer(file);
+
+    // Check if the file is already unlocked before attempting password decryption.
+    try {
+      const probe = await PDFDocument.load(buffer);
+      if (!probe.isEncrypted) {
+        throw new Error('This PDF is not password-protected.');
+      }
+    } catch (probeErr) {
+      if (probeErr instanceof Error && probeErr.message === 'This PDF is not password-protected.') {
+        throw probeErr;
+      }
+      // Encrypted PDFs throw without a password; proceed to decrypt with user-provided password.
+    }
+
+    if (!password) {
+      throw new Error('Enter the password for this PDF.');
+    }
+
+    let sourceDoc;
+    try {
+      sourceDoc = await PDFDocument.load(buffer, { password });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message.toLowerCase() : '';
+      if (
+        msg.includes('password') ||
+        msg.includes('decrypt') ||
+        msg.includes('encrypted') ||
+        msg.includes('incorrect')
+      ) {
+        throw new Error('Incorrect password. Please verify the password and try again.');
+      }
+      throw this.pdfWorker.toFriendlyPdfError(error);
+    }
+
+    const unlockedDoc = await PDFDocument.create();
+    const copiedPages = await unlockedDoc.copyPages(sourceDoc, sourceDoc.getPageIndices());
+    for (const page of copiedPages) {
+      unlockedDoc.addPage(page);
+    }
+
+    const bytes = await unlockedDoc.save();
+    const blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
+    return {
+      blob,
+      filename: `${stripExtension(file.name)}-unlocked.pdf`,
+      originalSize: file.size,
+      outputSize: blob.size,
+      pageCount: unlockedDoc.getPageCount(),
+    };
+  }
+
+  async watermarkAndNumberPdf(
+    file: File,
+    options: WatermarkAndNumbersOptions,
+  ): Promise<ProcessedFileResult> {
+    if (!options.watermark && !options.pageNumbers) {
+      throw new Error('Enable at least a watermark or page numbers before applying.');
+    }
+    if (options.watermark && !options.watermark.text.trim()) {
+      throw new Error('Enter watermark text or disable the watermark option.');
+    }
+
+    const { PDFDocument, StandardFonts, degrees, rgb } = await import('pdf-lib');
+    const buffer = await readFileAsArrayBuffer(file);
+
+    let pdfDoc;
+    try {
+      pdfDoc = await PDFDocument.load(buffer);
+    } catch (error) {
+      throw this.pdfWorker.toFriendlyPdfError(error);
+    }
+
+    const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+    const regularFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const pages = pdfDoc.getPages();
+    const total = pages.length;
+
+    for (let i = 0; i < total; i++) {
+      const page = pages[i];
+      const { width, height } = page.getSize();
+
+      if (options.watermark) {
+        const wm = options.watermark;
+        const text = wm.text.trim();
+        const textWidth = boldFont.widthOfTextAtSize(text, wm.fontSize);
+        const textHeight = boldFont.heightAtSize(wm.fontSize);
+        const rad = (wm.angle * Math.PI) / 180;
+        const x = width / 2 - (textWidth / 2) * Math.cos(rad) + (textHeight / 3) * Math.sin(rad);
+        const y = height / 2 - (textWidth / 2) * Math.sin(rad) - (textHeight / 3) * Math.cos(rad);
+        const [r, g, b] = this.parseHexColor(wm.colorHex);
+
+        page.drawText(text, {
+          x,
+          y,
+          size: wm.fontSize,
+          font: boldFont,
+          color: rgb(r, g, b),
+          opacity: Math.min(1, Math.max(0.05, wm.opacity)),
+          rotate: degrees(wm.angle),
+        });
+      }
+
+      if (options.pageNumbers) {
+        const pn = options.pageNumbers;
+        const pageNum = i + 1;
+        let label = String(pageNum);
+        if (pn.format === 'page-n') {
+          label = `Page ${pageNum}`;
+        } else if (pn.format === 'n-of-total') {
+          label = `${pageNum} / ${total}`;
+        }
+
+        const labelWidth = regularFont.widthOfTextAtSize(label, pn.fontSize);
+        const margin = 28;
+        let x = (width - labelWidth) / 2;
+        let y = margin;
+
+        if (pn.position === 'bottom-right') {
+          x = Math.max(margin, width - margin - labelWidth);
+          y = margin;
+        } else if (pn.position === 'top-right') {
+          x = Math.max(margin, width - margin - labelWidth);
+          y = Math.max(margin, height - margin - pn.fontSize);
+        }
+
+        const [r, g, b] = this.parseHexColor(pn.colorHex);
+        page.drawText(label, {
+          x,
+          y,
+          size: pn.fontSize,
+          font: regularFont,
+          color: rgb(r, g, b),
+          opacity: 0.9,
+        });
+      }
+    }
+
+    const bytes = await pdfDoc.save();
+    const blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
+    return {
+      blob,
+      filename: `${stripExtension(file.name)}-stamped.pdf`,
+      originalSize: file.size,
+      outputSize: blob.size,
+      pageCount: total,
+    };
+  }
+
+  private parseHexColor(hex: string): [number, number, number] {
+    const clean = hex.replace('#', '');
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
+      return [0.28, 0.33, 0.41];
+    }
+    const r = Number.parseInt(clean.slice(0, 2), 16) / 255;
+    const g = Number.parseInt(clean.slice(2, 4), 16) / 255;
+    const b = Number.parseInt(clean.slice(4, 6), 16) / 255;
+    return [r, g, b];
   }
 
   private async embedImageFile(
